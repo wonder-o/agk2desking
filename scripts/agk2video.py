@@ -27,7 +27,10 @@ from agk2config import save_config as shared_save_config
 
 BASE_URL = SHARED_BASE_URL
 VIDEO_PATH = "/v1/videos"
-UPLOAD_PATH = "/v1/media/uploads"
+IMAGE_UPLOAD_PATH = "/v1/uploads/images"
+AUDIO_UPLOAD_PATH = "/v1/media/uploads"
+IMAGE_UPLOAD_LIMIT = 20 * 1024 * 1024
+IMAGE_UPLOAD_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "expired"}
 KEY_ENV_NAMES = ("AGK2DESKING_API_KEY",)
 MUSE_DURATIONS = {
@@ -280,20 +283,28 @@ def multipart_request(kind: str, file_path: str, timeout: float = 300.0) -> Any:
     path = Path(file_path).expanduser()
     if not path.is_file():
         raise ClientError(f"找不到本地素材：{path}")
-    if path.stat().st_size > 50 * 1024 * 1024:
+    if kind not in ("image", "audio"):
+        raise ClientError("上传素材类型必须是 image 或 audio")
+    if kind == "audio" and path.stat().st_size > 50 * 1024 * 1024:
         raise ClientError("单个上传素材不能超过 50 MiB")
     boundary = "----agk2video-" + os.urandom(12).hex()
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    if kind == "image" and mime not in IMAGE_UPLOAD_MIME_TYPES:
+        raise ClientError("图片上传仅支持 PNG、JPEG、WebP 或 GIF")
     filename = path.name.replace("\r", "").replace("\n", "").replace('"', "")
+    file_header = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+                   f"Content-Type: {mime}\r\n\r\n").encode()
+    closing = f"--{boundary}--\r\n".encode()
+    kind_part = b""
+    if kind == "audio":
+        kind_part = f"--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n".encode()
+    if kind == "image" and path.stat().st_size + len(kind_part) + len(file_header) + 2 + len(closing) > IMAGE_UPLOAD_LIMIT:
+        raise ClientError("图片上传请求（含表单开销）不能超过 20 MiB")
     data = path.read_bytes()
-    parts = [
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n".encode(),
-        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
-         f"Content-Type: {mime}\r\n\r\n").encode() + data + b"\r\n",
-        f"--{boundary}--\r\n".encode(),
-    ]
+    body = kind_part + file_header + data + b"\r\n" + closing
     key = api_key(required=True)
-    req = Request(api_url(UPLOAD_PATH), data=b"".join(parts), method="POST", headers={
+    upload_path = IMAGE_UPLOAD_PATH if kind == "image" else AUDIO_UPLOAD_PATH
+    req = Request(api_url(upload_path), data=body, method="POST", headers={
         "Authorization": f"Bearer {key}", "Accept": "application/json",
         "Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": "agk2video/2.0",
     })

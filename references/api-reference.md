@@ -67,6 +67,6 @@
 
 ## 上传、查询与下载
 
-`POST /v1/media/uploads` 使用 multipart 字段 `kind=image|audio` 与 `file`，单文件不超过 50 MiB。本地视频不支持上传。`GET /v1/videos/{task_id}` 查询，默认每 5 秒一次。`pending`、`queued`、`in_progress` 不是终态。`failed` 即使 HTTP 200 也算失败，保留原 JSON 和 `error`，CLI 返回非零。超时后使用原 ID 查询，不自动重新提交。
+图片上传使用 `POST /v1/uploads/images`，multipart 只传 `file` 字段，支持 PNG、JPEG、WebP、GIF，含 multipart 表单开销的请求上限为 20 MiB。音频仍使用 `POST /v1/media/uploads`，multipart 传 `kind=audio` 与 `file`，单文件不超过 50 MiB。本地视频不支持上传。上传响应中的 `url` 可用于后续视频请求。`GET /v1/videos/{task_id}` 查询，默认每 5 秒一次。`pending`、`queued`、`in_progress` 不是终态。`failed` 即使 HTTP 200 也算失败，保留原 JSON 和 `error`，CLI 返回非零。超时后使用原 ID 查询，不自动重新提交。
 
 `completed` 后优先从 `data[0].url` 下载，不携带 API key。缺少直链时兼容旧任务的 `GET /v1/videos/{task_id}/content`，仅向网关发送 Bearer 鉴权。HappyWan 附件未给出响应样例，需按实际返回确认。`--download` 保存视频本身，尾帧链接和 `usage` 等信息保留在响应 JSON 中。

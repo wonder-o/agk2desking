@@ -82,7 +82,7 @@ python -X utf8 scripts/agk2desking.py doctor
 
 | 阶段 | 内置默认模型 | 单独调用 | 完整流程中的模型参数 |
 | --- | --- | --- | --- |
-| 需求分析与提示词规划 | `gpt-6.3-astra` | `agk2llm.py plan` | `--llm-model` |
+| 需求分析与提示词规划 | `gpt-6.2-sol` | `agk2llm.py plan` | `--llm-model` |
 | 生成、编辑与批量处理图片 | `gpt-image-flash` | `agk2img.py generate / edit / batch` | `--image-model` |
 | 视频创建、查询与下载 | `muse-video` | `agk2video.py create / get / wait` | `--video-model` |
 

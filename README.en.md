@@ -82,7 +82,7 @@ Attach an approved 9:16 scene. The agent can go straight to the video client and
 
 | Stage | Built-in model | Standalone commands | Model flag for `run` |
 | --- | --- | --- | --- |
-| Brief analysis and prompt planning | `gpt-6.3-astra` | `agk2llm.py plan` | `--llm-model` |
+| Brief analysis and prompt planning | `gpt-6.2-sol` | `agk2llm.py plan` | `--llm-model` |
 | Image generation, editing, and batches | `gpt-image-flash` | `agk2img.py generate / edit / batch` | `--image-model` |
 | Video creation, status, and download | `muse-video` | `agk2video.py create / get / wait` | `--video-model` |
 

@@ -27,11 +27,12 @@ from agk2config import save_config as shared_save_config
 
 BASE_URL = SHARED_BASE_URL
 VIDEO_PATH = "/v1/videos"
+SEEDANCE_TASKS_PATH = "/api/v3/contents/generations/tasks"
 IMAGE_UPLOAD_PATH = "/v1/uploads/images"
 AUDIO_UPLOAD_PATH = "/v1/media/uploads"
 IMAGE_UPLOAD_LIMIT = 20 * 1024 * 1024
 IMAGE_UPLOAD_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
-TERMINAL_STATUSES = {"completed", "failed", "cancelled", "expired"}
+TERMINAL_STATUSES = {"completed", "succeeded", "failed", "cancelled", "expired"}
 KEY_ENV_NAMES = ("AGK2DESKING_API_KEY",)
 MUSE_DURATIONS = {
     "muse-video": 10,
@@ -87,11 +88,12 @@ VIDEO_SPECS = {
 SUPPORTED_MODELS = tuple(MUSE_DURATIONS) + tuple(VIDEO_SPECS)
 VIDEO_FIELDS = {"model", "prompt", "duration", "resolution", "ratio", "images"}
 REFERENCES = {"videos", "audios"}
-SD_FIELDS = REFERENCES | {"generate_audio", "watermark", "return_last_frame", "web_search",
-                          "camera_fixed", "seed", "omni_reference_task_type", "output_format"}
+SD_FIELDS = REFERENCES | {"generate_audio", "watermark", "return_last_frame", "camera_fixed", "seed",
+                          "omni_reference_task_type", "output_format", "safety_identifier",
+                          "execution_expires_after"}
 FAMILY_FIELDS = {
-    "sd20": SD_FIELDS,
-    "sd25": SD_FIELDS | {"draft", "draft_task_id"},
+    "sd20": SD_FIELDS | {"web_search", "priority", "tools"},
+    "sd25": SD_FIELDS | {"draft", "draft_task_id", "service_tier"},
     "magi": REFERENCES | {"generate_audio", "enhance_prompt", "seed"},
     "wan": REFERENCES | {"files", "links"},
     "kling": {"negative_prompt", "camera_control", "generate_audio"},
@@ -233,7 +235,51 @@ def checked_task_id(task_id: str) -> str:
 
 
 def task_path(task_id: str, content: bool = False) -> str:
-    return f"{VIDEO_PATH}/{checked_task_id(task_id)}" + ("/content" if content else "")
+    checked = checked_task_id(task_id)
+    if checked.startswith("cgt-"):
+        if content:
+            raise ClientError("Seedance 任务响应必须提供 content.video_url")
+        return f"{SEEDANCE_TASKS_PATH}/{checked}"
+    return f"{VIDEO_PATH}/{checked}" + ("/content" if content else "")
+
+
+def seedance_model(model: Any) -> bool:
+    return isinstance(model, str) and model in VIDEO_SPECS and VIDEO_SPECS[model].family in ("sd20", "sd25")
+
+
+def seedance_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Translate validated CLI fields into the v3 content-generation API shape."""
+    body = {key: value for key, value in payload.items()
+            if key not in {"prompt", "images", "videos", "audios", "draft_task_id"}}
+    content = []
+    if payload.get("prompt"):
+        content.append({"type": "text", "text": payload["prompt"]})
+    for field, kind in (("images", "image_url"), ("videos", "video_url"), ("audios", "audio_url")):
+        for item in payload.get(field, []):
+            media = item if isinstance(item, dict) else {"url": item}
+            entry = {"type": kind, kind: {"url": media["url"]}}
+            if media.get("role"):
+                entry["role"] = media["role"]
+            content.append(entry)
+    if payload.get("draft_task_id"):
+        content.append({"type": "draft_task", "draft_task": {"id": payload["draft_task_id"]}})
+    if body.pop("web_search", False):
+        tools = body.setdefault("tools", [])
+        if not isinstance(tools, list):
+            raise ClientError("tools 必须是 JSON 数组")
+        if not any(isinstance(tool, dict) and tool.get("type") == "web_search" for tool in tools):
+            tools.append({"type": "web_search"})
+    body["content"] = content
+    body.pop("draft_task_id", None)
+    return body
+
+
+def create_path(payload: Dict[str, Any]) -> str:
+    return SEEDANCE_TASKS_PATH if seedance_model(payload.get("model")) else VIDEO_PATH
+
+
+def is_success_status(status: str) -> bool:
+    return status in {"completed", "succeeded"}
 
 
 def request(method: str, path: str, payload: Any = None, timeout: float = 60.0,
@@ -602,6 +648,7 @@ def build_create_payload(args: argparse.Namespace) -> Dict[str, Any]:
     if args.ratio is not None:
         payload["aspect_ratio" if muse else "ratio"] = args.ratio
     for key in ("resolution", "camera_motion", "seed", "output_format", "draft_task_id",
+                "priority", "service_tier", "safety_identifier", "execution_expires_after",
                 "negative_prompt", "callback_url", *BOOL_FIELDS):
         value = getattr(args, key)
         if value is not None:
@@ -683,15 +730,18 @@ def finish_task(result: Dict[str, Any], task_id: str, args: argparse.Namespace) 
     if not isinstance(result, dict):
         raise ClientError("任务查询返回的 JSON 不是对象")
     status = str(result.get("status") or "").lower()
-    if not args.download or status in TERMINAL_STATUSES - {"completed"}:
+    if not args.download or (status in TERMINAL_STATUSES and not is_success_status(status)):
         return result
-    if status != "completed":
+    if not is_success_status(status):
         raise ClientError(f"任务未完成，当前状态为 {status}")
     path = Path(args.download).expanduser()
     if path.exists() and not args.overwrite:
         raise ClientError(f"输出文件已存在：{path}，如需覆盖请传 --overwrite")
+    content = result.get("content")
+    url = content.get("video_url") if isinstance(content, dict) else None
     data = result.get("data")
-    url = data[0].get("url") if isinstance(data, list) and data and isinstance(data[0], dict) else None
+    if not url:
+        url = data[0].get("url") if isinstance(data, list) and data and isinstance(data[0], dict) else None
     if url is not None and not is_http_url(url):
         raise ClientError("任务返回的 data[0].url 必须是 HTTP(S) URL")
     source = url or task_path(task_id, content=True)
@@ -766,9 +816,11 @@ def cmd_doctor(args: argparse.Namespace) -> Any:
 
 def cmd_create(args: argparse.Namespace) -> Any:
     payload = build_create_payload(args)
+    path = create_path(payload)
+    request_payload = seedance_payload(payload) if path == SEEDANCE_TASKS_PATH else payload
     if args.dry_run:
-        return {"method": "POST", "url": api_url(VIDEO_PATH), "body": payload}
-    created = request("POST", VIDEO_PATH, payload=payload, timeout=args.timeout)
+        return {"method": "POST", "url": api_url(path), "body": request_payload}
+    created = request("POST", path, payload=request_payload, timeout=args.timeout)
     task_id = task_id_from(created)
     if not (args.wait or args.download):
         return created
@@ -792,6 +844,10 @@ def cmd_wait(args: argparse.Namespace) -> Any:
 
 def cmd_upload(args: argparse.Namespace) -> Any:
     return multipart_request(args.kind, args.file, timeout=args.timeout)
+
+
+def cmd_delete(args: argparse.Namespace) -> Any:
+    return request("DELETE", task_path(args.task_id), timeout=args.timeout)
 
 
 def add_common(parser: argparse.ArgumentParser) -> None:
@@ -847,6 +903,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--link-url", action="append", help="WAN 参考网页 URL，可重复")
     p.add_argument("--reference-task-type", "--omni-reference-task-type", choices=("auto", "reference", "edit", "extend"))
     p.add_argument("--output-format", choices=("mp4", "mov"))
+    p.add_argument("--service-tier", choices=("default", "flex"))
+    p.add_argument("--priority", type=int)
+    p.add_argument("--safety-identifier")
+    p.add_argument("--execution-expires-after", type=int)
     p.add_argument("--seed", type=int)
     p.add_argument("--draft-task-id", help="Seedance 2.5 样片转正片，需指定目标分辨率")
     p.add_argument("--negative-prompt", help="Kling 负向提示词")
@@ -871,6 +931,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--download")
     p.add_argument("--overwrite", action="store_true")
     add_common(p)
+    p = sub.add_parser("delete", help="取消排队中的任务或删除终态任务记录")
+    p.add_argument("task_id")
+    add_common(p)
     p = sub.add_parser("upload", help="上传本地参考图或音频")
     p.add_argument("kind", choices=("image", "audio"))
     p.add_argument("file")
@@ -880,7 +943,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def dispatch(args: argparse.Namespace) -> Any:
     commands = {"configure": cmd_configure, "model": cmd_model, "doctor": cmd_doctor,
-                "create": cmd_create, "get": cmd_get, "wait": cmd_wait, "upload": cmd_upload}
+                "create": cmd_create, "get": cmd_get, "wait": cmd_wait, "delete": cmd_delete,
+                "upload": cmd_upload}
     try:
         return commands[args.command](args)
     except KeyError as exc:
@@ -894,7 +958,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result = dispatch(args)
         emit(result, getattr(args, "pretty", False), getattr(args, "output", None))
         if args.command in ("create", "get", "wait") and isinstance(result, dict):
-            if str(result.get("status")).lower() in TERMINAL_STATUSES - {"completed"}:
+            status = str(result.get("status")).lower()
+            if status in TERMINAL_STATUSES and not is_success_status(status):
                 return 1
         return 0
     except APIError as exc:

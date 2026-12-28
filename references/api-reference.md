@@ -1,12 +1,12 @@
 # Aigokey 视频 API 参考
 
-固定网关 `https://llm.aigokey.com`，请求使用 `Authorization: Bearer <API_KEY>`。创建用 `POST /v1/videos` 和 `Content-Type: application/json`。所有模型都传原始 `model` ID，不拼日期后缀，不切换供应商。可用权限取决于平台和 API key 分组。
+固定网关 `https://llm.aigokey.com`，请求使用 `Authorization: Bearer <API_KEY>`。Seedance 2.0 / 2.5 五个型号使用视频生成任务 API，创建、查询和删除分别为 `POST`、`GET`、`DELETE /api/v3/contents/generations/tasks[/{id}]`。其他模型继续使用各自的 API（目前创建为 `POST /v1/videos`）。所有模型都传原始 `model` ID，不拼日期后缀，不切换供应商。可用权限取决于平台和 API key 分组。
 
 ## 使用 duration 的视频模型
 
 未设置型号时默认使用下文的 Muse，采用单独的参数格式。
 
-通用字段：`model`、`prompt`、`resolution`、`duration`（整数秒）、`ratio`、`images`（别名 `image_urls`）。有参考素材时按型号追加 `videos`、`audios` 等。`--seconds` / `--duration` 均写入 `duration`，JSON 文件请直接用 `duration`。分辨率输入不区分大小写，客户端按表中拼写提交。除特别说明外不主动发送可选参数，使用平台默认值。
+通用 CLI/旧模型字段：`model`、`prompt`、`resolution`、`duration`（整数秒）、`ratio`、`images`（别名 `image_urls`）。有参考素材时按型号追加 `videos`、`audios` 等。`--seconds` / `--duration` 均写入 `duration`，JSON 文件请直接用 `duration`。Seedance 2.0 / 2.5 在发送时会转换为任务 API 的 `content` 数组，并将这些字段作为顶层参数发送。分辨率输入不区分大小写，客户端按表中拼写提交。除特别说明外不主动发送可选参数，使用平台默认值。
 
 | `model` | `resolution` | 秒数 | 图片 / 视频 / 音频上限 |
 | --- | --- | --- | --- |
@@ -32,6 +32,8 @@
 - 布尔开关为 `--字段名` / `--no-字段名`，将下划线改成短横线，如 `--generate-audio` / `--no-generate-audio`。其余字段也用短横线，如 `--return-last-frame`、`--output-format mov`。`--body-file`、`--extra-json`、CLI 参数按此顺序覆盖；同一 JSON 中不要同时传字段名与别名。
 
 ### 豆包 Seedance
+
+五个 Seedance 型号不再走 `/v1/videos` 兼容格式。创建请求发往 `POST /api/v3/contents/generations/tasks`，纯文本写为 `content: [{"type":"text","text":"..."}]`。图片、视频、音频被分别转换为 `image_url`、`video_url`、`audio_url` 对象，并保留对应的 `role`。查询使用 `GET /api/v3/contents/generations/tasks/{id}`。创建默认仅返回任务 ID，`--wait` 轮询 `queued` / `running` 到 `succeeded` 或失败终态；下载从 `content.video_url` 获取。`delete <task_id>` 调用 DELETE，可取消排队任务或清除终态记录。该 API 的任务 ID 以 `cgt-` 开头，续查命令据此选用新路由。
 
 支持 `generate_audio`、`watermark`、`return_last_frame`、`web_search`、`camera_fixed`、`seed`。2.0 系列只输出 MP4；2.5 支持 `output_format=mp4|mov`，首帧或首尾帧用 `ratio=adaptive`，可以仅参考音频。Flash 仅有独立分辨率说明，其余规则沿用 2.5，实际能力以平台为准。
 
@@ -67,6 +69,6 @@
 
 ## 上传、查询与下载
 
-图片上传使用 `POST /v1/uploads/images`，multipart 只传 `file` 字段，支持 PNG、JPEG、WebP、GIF，含 multipart 表单开销的请求上限为 20 MiB。音频仍使用 `POST /v1/media/uploads`，multipart 传 `kind=audio` 与 `file`，单文件不超过 50 MiB。本地视频不支持上传。上传响应中的 `url` 可用于后续视频请求。`GET /v1/videos/{task_id}` 查询，默认每 5 秒一次。`pending`、`queued`、`in_progress` 不是终态。`failed` 即使 HTTP 200 也算失败，保留原 JSON 和 `error`，CLI 返回非零。超时后使用原 ID 查询，不自动重新提交。
+图片上传使用 `POST /v1/uploads/images`，multipart 只传 `file` 字段，支持 PNG、JPEG、WebP、GIF，含 multipart 表单开销的请求上限为 20 MiB。音频仍使用 `POST /v1/media/uploads`，multipart 传 `kind=audio` 与 `file`，单文件不超过 50 MiB。本地视频不支持上传。上传响应中的 `url` 可用于后续视频请求。非 Seedance 任务用 `GET /v1/videos/{task_id}` 查询，默认每 5 秒一次。`pending`、`queued`、`in_progress` 不是终态。`failed` 即使 HTTP 200 也算失败，保留原 JSON 和 `error`，CLI 返回非零。超时后使用原 ID 查询，不自动重新提交。
 
-`completed` 后优先从 `data[0].url` 下载，不携带 API key。缺少直链时兼容旧任务的 `GET /v1/videos/{task_id}/content`，仅向网关发送 Bearer 鉴权。HappyWan 附件未给出响应样例，需按实际返回确认。`--download` 保存视频本身，尾帧链接和 `usage` 等信息保留在响应 JSON 中。
+非 Seedance 任务在 `completed` 后优先从 `data[0].url` 下载，不携带 API key。缺少直链时兼容旧任务的 `GET /v1/videos/{task_id}/content`，仅向网关发送 Bearer 鉴权。Seedance 成功状态为 `succeeded`，产物在 `content.video_url`。视频 URL 有效期 24 小时，应及时保存。HappyWan 附件未给出响应样例，需按实际返回确认。`--download` 保存视频本身，尾帧链接和 `usage` 等信息保留在响应 JSON 中。
